@@ -49,6 +49,9 @@ class CSVExtractor:
 
         if not self._paths:
             raise FileNotFoundError("No CSV files found for the given paths/pattern.")
+        missing = [str(p) for p in self._paths if not p.is_file()]
+        if missing:
+            raise FileNotFoundError(f"CSV file not found: {', '.join(missing)}")
 
     def __call__(self) -> Generator[Dict[str, Any], None, None]:
         """Yield all records across all files, reading concurrently."""

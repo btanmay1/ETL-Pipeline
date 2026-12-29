@@ -8,7 +8,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor, as_completed, Future
 from dataclasses import dataclass, field
 from enum import Enum
-from queue import Queue, Empty
+from queue import Empty, Full, Queue
 from threading import Event, Lock
 from typing import Any, Callable, Dict, List, Optional
 
@@ -129,20 +129,17 @@ class Pipeline:
         logger.info(f"[{self.config.name}] Pipeline starting...")
 
         try:
-            self._run_hooks("pre_extract")
-            extract_result = self._run_extract_stage()
-            self._run_hooks("post_extract")
-
-            self._run_hooks("pre_transform")
-            transform_result = self._run_transform_stage()
-            self._run_hooks("post_transform")
-
-            self._run_hooks("pre_load")
-            load_result = self._run_load_stage()
-            self._run_hooks("post_load")
-
-            self.results.extend([extract_result, transform_result, load_result])
-            self.status = PipelineStatus.COMPLETED
+            # The stages run at the same time, so the bounded queues drain while
+            # they fill. Run one after another, a full queue would never empty.
+            with ThreadPoolExecutor(max_workers=3, thread_name_prefix="stage") as stages:
+                futures = [
+                    stages.submit(self._run_stage, "extract", self._run_extract_stage, self._extract_done),
+                    stages.submit(self._run_stage, "transform", self._run_transform_stage, self._transform_done),
+                    stages.submit(self._run_stage, "load", self._run_load_stage, None),
+                ]
+            self.results.extend(f.result() for f in futures)
+            if not self._stop_event.is_set():
+                self.status = PipelineStatus.COMPLETED
 
         except Exception as exc:
             logger.exception(f"[{self.config.name}] Pipeline failed: {exc}")
@@ -164,6 +161,32 @@ class Pipeline:
     # Stage runners
     # ------------------------------------------------------------------
 
+    def _run_stage(self, name: str, stage: Callable, done: Optional[Event]) -> PipelineResult:
+        """Run one stage with its hooks, and always tell the next stage when it ends."""
+        try:
+            self._run_hooks(f"pre_{name}")
+            result = stage()
+            self._run_hooks(f"post_{name}")
+            return result
+        except Exception:
+            self._stop_event.set()  # release the other stages instead of leaving them waiting
+            raise
+        finally:
+            if done is not None:
+                done.set()
+
+    def _put(self, queue: Queue, batch: List[Any]) -> bool:
+        """Put with backpressure. Returns False if the pipeline was stopped while waiting."""
+        deadline = time.monotonic() + self.config.timeout_seconds
+        while not self._stop_event.is_set():
+            try:
+                queue.put(batch, timeout=0.2)
+                return True
+            except Full:
+                if time.monotonic() >= deadline:
+                    raise
+        return False
+
     def _run_extract_stage(self) -> PipelineResult:
         start = time.perf_counter()
         logger.info(f"EXTRACT stage starting with {self.config.extract_workers} workers")
@@ -182,8 +205,6 @@ class Pipeline:
                 if exc:
                     errors.append(str(exc))
                     logger.error(f"Extractor failed: {exc}")
-
-        self._extract_done.set()
 
         if errors and not self._metrics["extracted"]:
             raise RuntimeError(f"All extractors failed: {errors}")
@@ -208,8 +229,6 @@ class Pipeline:
             for fut in as_completed(futures):
                 if exc := fut.exception():
                     logger.error(f"Transform worker error: {exc}")
-
-        self._transform_done.set()
 
         duration = time.perf_counter() - start
         records = self._metrics["transformed"]
@@ -249,12 +268,12 @@ class Pipeline:
                 break
             batch.append(record)
             if len(batch) >= self.config.batch_size:
-                self._extract_queue.put(batch, timeout=self.config.timeout_seconds)
+                if not self._put(self._extract_queue, batch):
+                    return
                 self._increment("extracted", len(batch))
                 batch = []
 
-        if batch:
-            self._extract_queue.put(batch, timeout=self.config.timeout_seconds)
+        if batch and self._put(self._extract_queue, batch):
             self._increment("extracted", len(batch))
 
     def _transform_worker(self):
@@ -263,7 +282,7 @@ class Pipeline:
             if self._stop_event.is_set():
                 break
             try:
-                batch = self._extract_queue.get(timeout=0.5)
+                batch = self._extract_queue.get(timeout=0.1)
             except Empty:
                 continue
 
@@ -284,7 +303,7 @@ class Pipeline:
                     logger.warning(f"Transform error on record: {exc}")
 
             if transformed:
-                self._load_queue.put(transformed, timeout=self.config.timeout_seconds)
+                self._put(self._load_queue, transformed)
 
             self._extract_queue.task_done()
 
@@ -294,7 +313,7 @@ class Pipeline:
             if self._stop_event.is_set():
                 break
             try:
-                batch = self._load_queue.get(timeout=0.5)
+                batch = self._load_queue.get(timeout=0.1)
             except Empty:
                 continue
 

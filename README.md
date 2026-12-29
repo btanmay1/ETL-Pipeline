@@ -116,8 +116,8 @@ etl-pipeline/
 
 ```bash
 # 1. Clone the repo
-git clone https://github.com/your-username/etl-pipeline.git
-cd etl-pipeline
+git clone https://github.com/btanmay1/ETL-Pipeline.git
+cd ETL-Pipeline
 
 # 2. No install needed for core — zero external dependencies!
 #    For running tests:
@@ -320,7 +320,7 @@ Test coverage includes:
 
 - ✅ Single and multi-file CSV/JSON extraction
 - ✅ Concurrent SQLite chunk reads with order preservation
-- ✅ All 11 transformer correctness cases
+- ✅ Transformer behaviour, and streaming of inputs larger than the queues
 - ✅ `DuplicateFilter` thread-safety under 100 concurrent threads
 - ✅ Thread-safe CSV, SQLite, and JSON loader writes
 - ✅ Full end-to-end pipeline integration (extract → transform → load → verify)
