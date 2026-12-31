@@ -6,15 +6,7 @@
 
 ## How it works
 
-```mermaid
-flowchart LR
-    S[CSV, JSON<br/>or SQL] --> E[Extract<br/>threads]
-    E --> Q1[[Queue]]
-    Q1 --> T[Transform<br/>threads]
-    T --> Q2[[Queue]]
-    Q2 --> L[Load<br/>threads]
-    L --> D[(Database)]
-```
+<p align="center"><img src="docs/diagrams/how-it-works.png" alt="How it works: CSV, JSON or SQL, Extract threads, Queue, Transform threads, Load threads, Database" width="784"></p>
 
 All three stages run together. When a queue is full, the stage before it waits, so memory stays small whatever the file size.
 
